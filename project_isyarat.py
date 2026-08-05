@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import simpledialog, messagebox
+from tkinter import ttk, simpledialog, messagebox
 from PIL import Image, ImageTk
 import cv2
 import mediapipe as mp
@@ -20,6 +20,16 @@ REFERENCE_DIR = "reference_images"
 AMBANG_BATAS = 15
 MINIMAL_VALID = 12
 CONFIDENCE_MIN = 0.60
+
+# ==== PALET WARNA ====
+BG_DARK = "#1e1e2e"
+BG_CARD = "#2a2a3c"
+ACCENT = "#7c9fff"
+ACCENT_HOVER = "#6a8cf0"
+SUCCESS = "#4ade80"
+TEXT_MAIN = "#f0f0f5"
+TEXT_MUTED = "#9999ad"
+DANGER = "#f87171"
 
 if not os.path.exists(MODEL_PATH):
     print("Model belum ada, download dulu...")
@@ -63,25 +73,70 @@ def predict_with_confidence(features):
 kata_target = []
 index_huruf = 0
 riwayat_valid = deque(maxlen=AMBANG_BATAS)
-ref_photo = None  # penting: nyimpen referensi biar nggak kehapus garbage collector
+ref_photo = None
+display_size = None
 
 cap = cv2.VideoCapture(0)
 
-# ==== SETUP JENDELA TKINTER ====
+# ==== SETUP JENDELA ====
 root = tk.Tk()
 root.title("BISINDO Spelling App")
+root.configure(bg=BG_DARK)
 
-video_label = tk.Label(root)
-video_label.pack()
+style = ttk.Style()
+style.theme_use("clam")
 
-ref_label = tk.Label(root, borderwidth=2, relief="solid")
-ref_label.place(relx=0.98, rely=0.02, anchor="ne")  # pojok kanan atas, nempel di atas video
+style.configure("Accent.TButton",
+    background=ACCENT, foreground="#1e1e2e",
+    font=("Segoe UI", 12, "bold"), padding=10, borderwidth=0)
+style.map("Accent.TButton", background=[("active", ACCENT_HOVER)])
 
-status_label = tk.Label(root, text="Klik 'Kata Baru' untuk mulai", font=("Arial", 14))
-status_label.pack(pady=5)
+style.configure("Danger.TButton",
+    background=DANGER, foreground="#1e1e2e",
+    font=("Segoe UI", 12, "bold"), padding=10, borderwidth=0)
+style.map("Danger.TButton", background=[("active", "#d11616")])
 
-progress_label = tk.Label(root, text="", font=("Arial", 12), fg="blue")
-progress_label.pack(pady=5)
+style.configure("Custom.Horizontal.TProgressbar",
+    troughcolor=BG_CARD, background=SUCCESS,
+    bordercolor=BG_CARD, lightcolor=SUCCESS, darkcolor=SUCCESS,
+    thickness=18)
+
+# ---- Header ----
+header = tk.Frame(root, bg=BG_DARK)
+header.pack(fill="x", pady=(10, 5), padx=20)
+
+tk.Label(header, text="BISINDO Spelling App", font=("Segoe UI", 16, "bold"),
+          bg=BG_DARK, fg=TEXT_MAIN).pack(side="left")
+
+# ---- Card Video ----
+video_card = tk.Frame(root, bg=BG_CARD, highlightbackground=ACCENT, highlightthickness=2)
+video_card.pack(padx=20, pady=5)
+
+video_label = tk.Label(video_card, bg=BG_CARD)
+video_label.pack(padx=4, pady=4)
+
+ref_label = tk.Label(video_card, bg=BG_DARK, highlightbackground=ACCENT, highlightthickness=2)
+ref_label.place(relx=0.98, rely=0.03, anchor="ne")
+
+# ---- Card Status ----
+status_card = tk.Frame(root, bg=BG_CARD)
+status_card.pack(fill="x", padx=20, pady=5)
+
+status_label = tk.Label(status_card, text="Klik 'Kata Baru' untuk mulai",
+                          font=("Segoe UI", 13, "bold"), bg=BG_CARD, fg=TEXT_MAIN)
+status_label.pack(pady=(8, 2))
+
+progress_text_label = tk.Label(status_card, text="", font=("Segoe UI", 10),
+                                  bg=BG_CARD, fg=TEXT_MUTED)
+progress_text_label.pack()
+
+progress_bar = ttk.Progressbar(status_card, style="Custom.Horizontal.TProgressbar",
+                                 length=450, maximum=MINIMAL_VALID, value=0)
+progress_bar.pack(pady=(2, 10))
+
+# ---- Tombol ----
+tombol_frame = tk.Frame(root, bg=BG_DARK)
+tombol_frame.pack(pady=10)
 
 def pilih_kata_baru():
     global kata_target, index_huruf, riwayat_valid
@@ -95,19 +150,19 @@ def pilih_kata_baru():
     kata_target = huruf_valid
     index_huruf = 0
     riwayat_valid.clear()
-    status_label.config(text=f"Kata: {''.join(kata_target).upper()}")
 
-tombol_frame = tk.Frame(root)
-tombol_frame.pack(pady=5)
+btn_kata_baru = ttk.Button(tombol_frame, text="Kata Baru", style="Accent.TButton", command=pilih_kata_baru)
+btn_kata_baru.pack(side="left", padx=8)
 
-btn_kata_baru = tk.Button(tombol_frame, text="Kata Baru", command=pilih_kata_baru, font=("Arial", 12))
-btn_kata_baru.pack(side="left", padx=5)
+def on_close():
+    cap.release()
+    root.destroy()
 
-btn_keluar = tk.Button(tombol_frame, text="Keluar", command=root.destroy, font=("Arial", 12))
-btn_keluar.pack(side="left", padx=5)
+btn_keluar = ttk.Button(tombol_frame, text="Keluar", style="Danger.TButton", command=on_close)
+btn_keluar.pack(side="left", padx=8)
 
 def update_frame():
-    global index_huruf, ref_photo
+    global index_huruf, ref_photo, display_size
 
     ret, frame = cap.read()
     if not ret:
@@ -142,36 +197,47 @@ def update_frame():
         if jumlah_valid >= MINIMAL_VALID and len(riwayat_valid) == AMBANG_BATAS:
             index_huruf += 1
             riwayat_valid.clear()
+            jumlah_valid = 0
             if index_huruf >= len(kata_target):
-                status_label.config(text="Selesai! Semua huruf berhasil dieja.")
+                status_label.config(text="Selesai! Semua huruf berhasil dieja 🎉", fg=SUCCESS)
+                progress_text_label.config(text="")
+                progress_bar["value"] = 0
+                video_card.config(highlightbackground=SUCCESS)
             else:
                 huruf_target = kata_target[index_huruf]
 
         if index_huruf < len(kata_target):
             huruf_target = kata_target[index_huruf]
             status_label.config(
-                text=f"Kata: {''.join(kata_target).upper()} | Huruf ke-{index_huruf+1}/{len(kata_target)}: {huruf_target.upper()}"
+                text=f"Kata: {''.join(kata_target).upper()}  —  Huruf ke-{index_huruf+1}/{len(kata_target)}: {huruf_target.upper()}",
+                fg=TEXT_MAIN
             )
-            progress_label.config(text=f"Progress: {jumlah_valid}/{MINIMAL_VALID}")
+            progress_text_label.config(text=f"Tahan pose dengan stabil  ({jumlah_valid}/{MINIMAL_VALID})")
+            progress_bar["value"] = jumlah_valid
+
+            border_color = SUCCESS if jumlah_valid >= MINIMAL_VALID * 0.6 else ACCENT
+            video_card.config(highlightbackground=border_color)
 
             ref_img_cv = cv2.imread(f"{REFERENCE_DIR}/{huruf_target.upper()}.png")
             if ref_img_cv is not None:
                 ref_img_cv = cv2.cvtColor(ref_img_cv, cv2.COLOR_BGR2RGB)
-                ref_img_pil = Image.fromarray(ref_img_cv).resize((120, 120))
+                ref_img_pil = Image.fromarray(ref_img_cv).resize((130, 130))
                 ref_photo = ImageTk.PhotoImage(ref_img_pil)
                 ref_label.config(image=ref_photo)
 
+    if display_size is None:
+        orig_h, orig_w = frame.shape[:2]
+        target_w = 720
+        target_h = int(target_w * orig_h / orig_w)
+        display_size = (target_w, target_h)
+
     frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    frame_pil = Image.fromarray(frame_rgb)
+    frame_pil = Image.fromarray(frame_rgb).resize(display_size)
     frame_photo = ImageTk.PhotoImage(frame_pil)
-    video_label.imgtk = frame_photo  # simpan referensi biar nggak kehapus
+    video_label.imgtk = frame_photo
     video_label.config(image=frame_photo)
 
     root.after(15, update_frame)
-
-def on_close():
-    cap.release()
-    root.destroy()
 
 root.protocol("WM_DELETE_WINDOW", on_close)
 update_frame()
