@@ -16,6 +16,14 @@ MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/han
 MODEL_PATH = "hand_landmarker.task"
 CLASSIFIER_PATH = "bisindo_model.pkl"
 REFERENCE_DIR = "reference_images"
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),          # ibu jari
+    (0, 5), (5, 6), (6, 7), (7, 8),          # telunjuk
+    (5, 9), (9, 10), (10, 11), (11, 12),     # jari tengah
+    (9, 13), (13, 14), (14, 15), (15, 16),   # jari manis
+    (13, 17), (17, 18), (18, 19), (19, 20),  # kelingking
+    (0, 17)                                   # dasar telapak
+]
 
 AMBANG_BATAS = 15
 MINIMAL_VALID = 12
@@ -177,8 +185,12 @@ def update_frame():
     h, w, _ = frame.shape
     if result.hand_landmarks:
         for hand in result.hand_landmarks:
-            for point in hand:
-                x, y = int(point.x * w), int(point.y * h)
+            titik_pixel = [(int(p.x * w), int(p.y * h)) for p in hand]
+
+            for start_idx, end_idx in HAND_CONNECTIONS:
+                cv2.line(frame, titik_pixel[start_idx], titik_pixel[end_idx], (0, 255, 0), 2)
+
+            for x, y in titik_pixel:
                 cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
 
     if kata_target and index_huruf < len(kata_target):
