@@ -6,6 +6,8 @@ import csv
 import os
 import urllib.request
 
+
+
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 MODEL_PATH = "hand_landmarker.task" # memanggil model task
 CSV_PATH = "bisindo_data.csv" #model bisindo
@@ -18,6 +20,8 @@ if not os.path.exists(MODEL_PATH):
 base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
 options = vision.HandLandmarkerOptions(base_options=base_options, num_hands=2)
 detector = vision.HandLandmarker.create_from_options(options) # setup detector
+
+
 
 def normalize_single_hand(hand_landmarks):
     wrist = hand_landmarks[0]
