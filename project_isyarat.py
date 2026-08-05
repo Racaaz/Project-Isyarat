@@ -54,23 +54,25 @@ while cap.isOpened():
     if not ret:
         break
     frame = cv2.flip(frame, 1) # agar tidak mirror
-
     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
     result = detector.detect(mp_image)
-    if result.hand_landmarks:
-        hand = result.hand_landmarks[0]
-        h, w, _ = frame.shape
-        for point in hand:
-            x = int(point.x * w)
-            y = int(point.y * h)
-            cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
 
-    text = f'Label aktif: {current_label} | Sample: {sample_count}'
+    h, w, _ = frame.shape
+
+    if result.hand_landmarks:
+        h, w, _ = frame.shape
+        for hand in result.hand_landmarks:
+            for point in hand:
+                x = int(point.x * w)
+                y = int(point.y * h)
+                cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
+
+    text = f'Label aktif: {current_label} | Sample: {sample_count} | ` = keluar'
     cv2.putText(frame, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
     cv2.imshow('Kumpulkan Data BISINDO', frame)
     key = cv2.waitKey(1) & 0xFF
-    if key == ord('q'):
+    if key == ord('`'):
         break
     elif ord('a') <= key <= ord('z'):
         current_label = chr(key)
