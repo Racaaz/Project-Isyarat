@@ -10,34 +10,51 @@ import numpy as np
 import pandas as pd
 import urllib.request
 import os
+import math
 from collections import deque
+from tensorflow.keras.models import load_model #type: ignore
+from tensorflow.keras.preprocessing.sequence import pad_sequences #type: ignore
 
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 MODEL_PATH = "hand_landmarker.task"
-CLASSIFIER_PATH = "bisindo_model.pkl"
+CLASSIFIER_PATH = "bisindo_model_xyz.pkl"
 REFERENCE_DIR = "reference_images"
-HAND_CONNECTIONS = [
-    (0, 1), (1, 2), (2, 3), (3, 4),          # ibu jari
-    (0, 5), (5, 6), (6, 7), (7, 8),          # telunjuk
-    (5, 9), (9, 10), (10, 11), (11, 12),     # jari tengah
-    (9, 13), (13, 14), (14, 15), (15, 16),   # jari manis
-    (13, 17), (17, 18), (18, 19), (19, 20),  # kelingking
-    (0, 17)                                   # dasar telapak
-]
+GESTURE_MODEL_PATH = "gesture_model.keras"
+GESTURE_DATASET_FILE = "gesture_dataset.npz"
 
 AMBANG_BATAS = 15
 MINIMAL_VALID = 12
 CONFIDENCE_MIN = 0.60
 
-# ==== PALET WARNA ====
+AMBANG_GERAK = 0.05
+GRACE_PERIOD = 25
+AMBANG_DIAM = 0.03
+MIN_PANJANG_SEQUENCE = 10
+MAKS_PANJANG_SEQUENCE = 150
+
+FRAME_INTERVAL_MS = 15
+
+MAX_VIDEO_W = 880
+MAX_VIDEO_H = 500
+
 BG_DARK = "#1e1e2e"
 BG_CARD = "#2a2a3c"
 ACCENT = "#7c9fff"
 ACCENT_HOVER = "#6a8cf0"
 SUCCESS = "#4ade80"
+WARNING = "#fbbf24"
 TEXT_MAIN = "#f0f0f5"
 TEXT_MUTED = "#9999ad"
 DANGER = "#f87171"
+
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),
+    (0, 5), (5, 6), (6, 7), (7, 8),
+    (5, 9), (9, 10), (10, 11), (11, 12),
+    (9, 13), (13, 14), (14, 15), (15, 16),
+    (13, 17), (17, 18), (18, 19), (19, 20),
+    (0, 17)
+]
 
 if not os.path.exists(MODEL_PATH):
     print("Model belum ada, download dulu...")
@@ -49,10 +66,32 @@ options = vision.HandLandmarkerOptions(base_options=base_options, num_hands=2)
 detector = vision.HandLandmarker.create_from_options(options)
 
 classifier = joblib.load(CLASSIFIER_PATH)
+KOLOM_FITUR = [f'{hand}_{axis}{i}' for hand in ('L', 'R') for i in range(21) for axis in ('x', 'y', 'z')]
 
-KOLOM_FITUR = [f'{hand}_{axis}{i}' for hand in ('L', 'R') for i in range(21) for axis in ('x', 'y')]
+gesture_model = load_model(GESTURE_MODEL_PATH)
+gesture_dataset_info = np.load(GESTURE_DATASET_FILE, allow_pickle=True)
+gesture_classes = list(gesture_dataset_info['classes'])
+gesture_maxlen = int(gesture_dataset_info['maxlen'])
 
-def normalize_single_hand(hand_landmarks):
+def normalize_single_hand_xyz(hand_landmarks):
+    wrist = hand_landmarks[0]
+    coords = []
+    for point in hand_landmarks:
+        coords.append(point.x - wrist.x)
+        coords.append(point.y - wrist.y)
+        coords.append(point.z - wrist.z)
+    max_val = max(abs(v) for v in coords)
+    coords = [v / max_val for v in coords]
+    return coords
+
+def get_two_hand_features_xyz(result):
+    features = {'Left': [0.0] * 63, 'Right': [0.0] * 63}
+    for i, hand in enumerate(result.hand_landmarks):
+        handedness = result.handedness[i][0].category_name
+        features[handedness] = normalize_single_hand_xyz(hand)
+    return features['Left'] + features['Right']
+
+def normalize_single_hand_xy(hand_landmarks):
     wrist = hand_landmarks[0]
     coords = []
     for point in hand_landmarks:
@@ -62,11 +101,11 @@ def normalize_single_hand(hand_landmarks):
     coords = [v / max_val for v in coords]
     return coords
 
-def get_two_hand_features(result):
+def get_two_hand_features_xy(result):
     features = {'Left': [0.0] * 42, 'Right': [0.0] * 42}
     for i, hand in enumerate(result.hand_landmarks):
         handedness = result.handedness[i][0].category_name
-        features[handedness] = normalize_single_hand(hand)
+        features[handedness] = normalize_single_hand_xy(hand)
     return features['Left'] + features['Right']
 
 def predict_with_confidence(features):
@@ -77,10 +116,37 @@ def predict_with_confidence(features):
     confidence = proba[idx_terbaik]
     return huruf_tebakan, confidence
 
-# ==== STATE APLIKASI ====
+def hitung_skor_gerakan(landmarks_sekarang, landmarks_sebelumnya):
+    if landmarks_sebelumnya is None:
+        return 0.0
+    total_selisih = 0.0
+    jumlah_titik = min(len(landmarks_sekarang), len(landmarks_sebelumnya))
+    for i in range(jumlah_titik):
+        dx = landmarks_sekarang[i].x - landmarks_sebelumnya[i].x
+        dy = landmarks_sekarang[i].y - landmarks_sebelumnya[i].y
+        total_selisih += math.sqrt(dx**2 + dy**2)
+    return total_selisih / jumlah_titik
+
+def prediksi_gerakan(buffer_sequence):
+    X = pad_sequences([buffer_sequence], maxlen=gesture_maxlen, dtype='float32', padding='post', truncating='post')
+    proba = gesture_model.predict(X, verbose=0)[0]
+    idx_terbaik = np.argmax(proba)
+    return gesture_classes[idx_terbaik], proba[idx_terbaik]
+
+# ==== STATE ====
+current_mode = "huruf"
+
 kata_target = []
 index_huruf = 0
 riwayat_valid = deque(maxlen=AMBANG_BATAS)
+
+gesture_status = "IDLE"   # IDLE -> RECORDING -> IDLE (full otomatis)
+landmarks_sebelumnya = None
+counter_diam = 0
+buffer_sequence = []
+kata_tebakan_terakhir = None
+confidence_terakhir = 0.0
+
 ref_photo = None
 display_size = None
 
@@ -88,37 +154,42 @@ cap = cv2.VideoCapture(0)
 
 # ==== SETUP JENDELA ====
 root = tk.Tk()
-root.title("BISINDO Spelling App")
+root.title("BISINDO App")
 root.configure(bg=BG_DARK)
 
 style = ttk.Style()
 style.theme_use("clam")
 
-style.configure("Accent.TButton",
-    background=ACCENT, foreground="#1e1e2e",
+style.configure("Accent.TButton", background=ACCENT, foreground="#1e1e2e",
     font=("Segoe UI", 12, "bold"), padding=10, borderwidth=0)
 style.map("Accent.TButton", background=[("active", ACCENT_HOVER)])
 
-style.configure("Danger.TButton",
-    background=DANGER, foreground="#1e1e2e",
+style.configure("Danger.TButton", background=DANGER, foreground="#1e1e2e",
     font=("Segoe UI", 12, "bold"), padding=10, borderwidth=0)
-style.map("Danger.TButton", background=[("active", "#d11616")])
+style.map("Danger.TButton", background=[("active", "#e05555")])
 
-style.configure("Custom.Horizontal.TProgressbar",
-    troughcolor=BG_CARD, background=SUCCESS,
-    bordercolor=BG_CARD, lightcolor=SUCCESS, darkcolor=SUCCESS,
-    thickness=18)
+style.configure("Mode.TButton", background=BG_CARD, foreground=TEXT_MUTED,
+    font=("Segoe UI", 11, "bold"), padding=8, borderwidth=0)
+style.map("Mode.TButton", background=[("active", BG_CARD)])
+
+style.configure("ModeActive.TButton", background=ACCENT, foreground="#1e1e2e",
+    font=("Segoe UI", 11, "bold"), padding=8, borderwidth=0)
+
+style.configure("Custom.Horizontal.TProgressbar", troughcolor=BG_CARD, background=SUCCESS,
+    bordercolor=BG_CARD, lightcolor=SUCCESS, darkcolor=SUCCESS, thickness=18)
 
 # ---- Header ----
 header = tk.Frame(root, bg=BG_DARK)
-header.pack(fill="x", pady=(10, 5), padx=20)
+header.pack(fill="x", pady=(8, 4), padx=20)
+tk.Label(header, text="BISINDO App", font=("Segoe UI", 16, "bold"), bg=BG_DARK, fg=TEXT_MAIN).pack(side="left")
 
-tk.Label(header, text="BISINDO Spelling App", font=("Segoe UI", 16, "bold"),
-          bg=BG_DARK, fg=TEXT_MAIN).pack(side="left")
+# ---- Mode Switch ----
+mode_frame = tk.Frame(root, bg=BG_DARK)
+mode_frame.pack(pady=(0, 4))
 
 # ---- Card Video ----
 video_card = tk.Frame(root, bg=BG_CARD, highlightbackground=ACCENT, highlightthickness=2)
-video_card.pack(padx=20, pady=5)
+video_card.pack(padx=20, pady=4)
 
 video_label = tk.Label(video_card, bg=BG_CARD)
 video_label.pack(padx=4, pady=4)
@@ -126,25 +197,36 @@ video_label.pack(padx=4, pady=4)
 ref_label = tk.Label(video_card, bg=BG_DARK, highlightbackground=ACCENT, highlightthickness=2)
 ref_label.place(relx=0.98, rely=0.03, anchor="ne")
 
-# ---- Card Status ----
+# ---- Card Status (Mode Huruf) ----
 status_card = tk.Frame(root, bg=BG_CARD)
-status_card.pack(fill="x", padx=20, pady=5)
+status_card.pack(fill="x", padx=20, pady=4)
 
 status_label = tk.Label(status_card, text="Klik 'Kata Baru' untuk mulai",
                           font=("Segoe UI", 13, "bold"), bg=BG_CARD, fg=TEXT_MAIN)
-status_label.pack(pady=(8, 2))
+status_label.pack(pady=(6, 2))
 
-progress_text_label = tk.Label(status_card, text="", font=("Segoe UI", 10),
-                                  bg=BG_CARD, fg=TEXT_MUTED)
+progress_text_label = tk.Label(status_card, text="", font=("Segoe UI", 10), bg=BG_CARD, fg=TEXT_MUTED)
 progress_text_label.pack()
 
 progress_bar = ttk.Progressbar(status_card, style="Custom.Horizontal.TProgressbar",
                                  length=450, maximum=MINIMAL_VALID, value=0)
-progress_bar.pack(pady=(2, 10))
+progress_bar.pack(pady=(2, 8))
+
+# ---- Card Hasil (Mode Gerakan) ----
+hasil_card = tk.Frame(root, bg=BG_CARD)
+
+tk.Label(hasil_card, text="HASIL TERDETEKSI", font=("Segoe UI", 9, "bold"),
+          bg=BG_CARD, fg=TEXT_MUTED).pack(pady=(8, 0))
+
+hasil_word_label = tk.Label(hasil_card, text="—", font=("Segoe UI", 24, "bold"), bg=BG_CARD, fg=TEXT_MUTED)
+hasil_word_label.pack(pady=(0, 2))
+
+hasil_conf_label = tk.Label(hasil_card, text="", font=("Segoe UI", 11, "bold"), bg=BG_CARD, fg=TEXT_MUTED)
+hasil_conf_label.pack(pady=(0, 10))
 
 # ---- Tombol ----
 tombol_frame = tk.Frame(root, bg=BG_DARK)
-tombol_frame.pack(pady=10)
+tombol_frame.pack(pady=8)
 
 def pilih_kata_baru():
     global kata_target, index_huruf, riwayat_valid
@@ -169,12 +251,59 @@ def on_close():
 btn_keluar = ttk.Button(tombol_frame, text="Keluar", style="Danger.TButton", command=on_close)
 btn_keluar.pack(side="left", padx=8)
 
+def ganti_mode(mode_baru):
+    global current_mode, kata_target, index_huruf, riwayat_valid
+    global gesture_status, buffer_sequence, counter_diam
+    global kata_tebakan_terakhir, confidence_terakhir
+
+    current_mode = mode_baru
+    kata_target = []
+    index_huruf = 0
+    riwayat_valid.clear()
+    gesture_status = "IDLE"
+    buffer_sequence = []
+    counter_diam = 0
+    kata_tebakan_terakhir = None
+    confidence_terakhir = 0.0
+
+    if mode_baru == "huruf":
+        btn_mode_huruf.config(style="ModeActive.TButton")
+        btn_mode_gerakan.config(style="Mode.TButton")
+        btn_kata_baru.pack(side="left", padx=8)
+        progress_bar.pack(pady=(2, 8))
+        hasil_card.pack_forget()
+        status_label.config(text="Klik 'Kata Baru' untuk mulai", fg=TEXT_MAIN)
+        progress_text_label.config(text="")
+    else:
+        btn_mode_gerakan.config(style="ModeActive.TButton")
+        btn_mode_huruf.config(style="Mode.TButton")
+        btn_kata_baru.pack_forget()
+        progress_bar.pack_forget()
+        ref_label.place_forget()
+        hasil_card.pack(fill="x", padx=20, pady=(0, 8), before=tombol_frame)
+        status_label.config(text="Peragakan gerakan di depan kamera", fg=TEXT_MAIN)
+        progress_text_label.config(text="")
+        hasil_word_label.config(text="—", fg=TEXT_MUTED)
+        hasil_conf_label.config(text="")
+
+    video_card.config(highlightbackground=ACCENT)
+
+btn_mode_huruf = ttk.Button(mode_frame, text="Mode Eja Huruf", style="ModeActive.TButton",
+                              command=lambda: ganti_mode("huruf"))
+btn_mode_huruf.pack(side="left", padx=4)
+
+btn_mode_gerakan = ttk.Button(mode_frame, text="Mode Kata Isyarat", style="Mode.TButton",
+                                command=lambda: ganti_mode("gerakan"))
+btn_mode_gerakan.pack(side="left", padx=4)
+
 def update_frame():
     global index_huruf, ref_photo, display_size
+    global gesture_status, landmarks_sebelumnya, counter_diam, buffer_sequence
+    global kata_tebakan_terakhir, confidence_terakhir
 
     ret, frame = cap.read()
     if not ret:
-        root.after(15, update_frame)
+        root.after(FRAME_INTERVAL_MS, update_frame)
         return
 
     frame = cv2.flip(frame, 1)
@@ -183,21 +312,25 @@ def update_frame():
     result = detector.detect(mp_image)
 
     h, w, _ = frame.shape
+    skor_gerakan = 0.0
+    landmarks_utama = None
+
     if result.hand_landmarks:
+        landmarks_utama = result.hand_landmarks[0]
+        skor_gerakan = hitung_skor_gerakan(landmarks_utama, landmarks_sebelumnya)
         for hand in result.hand_landmarks:
             titik_pixel = [(int(p.x * w), int(p.y * h)) for p in hand]
-
             for start_idx, end_idx in HAND_CONNECTIONS:
-                cv2.line(frame, titik_pixel[start_idx], titik_pixel[end_idx], (0, 255, 0), 2)
-
+                cv2.line(frame, titik_pixel[start_idx], titik_pixel[end_idx], (255,255 ,255 ), 2)
             for x, y in titik_pixel:
-                cv2.circle(frame, (x, y), 5, (0, 255, 0), -1)
+                cv2.circle(frame, (x, y), 5, (0, 0, 0), -1)
 
-    if kata_target and index_huruf < len(kata_target):
+    # ==== LOGIC MODE 1: EJA HURUF ====
+    if current_mode == "huruf" and kata_target and index_huruf < len(kata_target):
         huruf_target = kata_target[index_huruf]
 
         if result.hand_landmarks:
-            fitur = get_two_hand_features(result)
+            fitur = get_two_hand_features_xyz(result)
             huruf_tebakan, confidence = predict_with_confidence(fitur)
             valid_frame = (huruf_tebakan == huruf_target and confidence >= CONFIDENCE_MIN)
             riwayat_valid.append(valid_frame)
@@ -222,8 +355,7 @@ def update_frame():
             huruf_target = kata_target[index_huruf]
             status_label.config(
                 text=f"Kata: {''.join(kata_target).upper()}  —  Huruf ke-{index_huruf+1}/{len(kata_target)}: {huruf_target.upper()}",
-                fg=TEXT_MAIN
-            )
+                fg=TEXT_MAIN)
             progress_text_label.config(text=f"Tahan pose dengan stabil  ({jumlah_valid}/{MINIMAL_VALID})")
             progress_bar["value"] = jumlah_valid
 
@@ -236,11 +368,62 @@ def update_frame():
                 ref_img_pil = Image.fromarray(ref_img_cv).resize((130, 130))
                 ref_photo = ImageTk.PhotoImage(ref_img_pil)
                 ref_label.config(image=ref_photo)
+                ref_label.place(relx=0.98, rely=0.03, anchor="ne")
+
+    # ==== LOGIC MODE 2: KATA ISYARAT (FULL OTOMATIS) ====
+    elif current_mode == "gerakan":
+
+        if gesture_status == "IDLE":
+            if skor_gerakan > AMBANG_GERAK:
+                gesture_status = "RECORDING"
+                buffer_sequence = []
+                counter_diam = 0
+            status_label.config(text="Peragakan gerakan di depan kamera", fg=TEXT_MAIN)
+
+        elif gesture_status == "RECORDING":
+            if result.hand_landmarks:
+                fitur = get_two_hand_features_xy(result)
+                buffer_sequence.append(fitur)
+                counter_diam = counter_diam + 1 if skor_gerakan < AMBANG_DIAM else 0
+            else:
+                counter_diam = GRACE_PERIOD
+
+            berhenti_paksa = len(buffer_sequence) >= MAKS_PANJANG_SEQUENCE
+
+            if counter_diam >= GRACE_PERIOD or berhenti_paksa:
+                gesture_status = "IDLE"
+                if len(buffer_sequence) >= MIN_PANJANG_SEQUENCE:
+                    kata_tebakan_terakhir, confidence_terakhir = prediksi_gerakan(buffer_sequence)
+
+                    if confidence_terakhir >= 0.75:
+                        warna_hasil = SUCCESS
+                    elif confidence_terakhir >= 0.5:
+                        warna_hasil = WARNING
+                    else:
+                        warna_hasil = DANGER
+
+                    hasil_word_label.config(
+                        text=kata_tebakan_terakhir.replace('_', ' ').upper(), fg=warna_hasil)
+                    hasil_conf_label.config(
+                        text=f"Keyakinan: {confidence_terakhir:.1%}", fg=warna_hasil)
+                    video_card.config(highlightbackground=warna_hasil)
+                else:
+                    hasil_word_label.config(text="Terlalu pendek", fg=DANGER)
+                    hasil_conf_label.config(text="Coba lagi")
+                    video_card.config(highlightbackground=ACCENT)
+                buffer_sequence = []
+
+            status_label.config(text="MEREKAM GERAKAN...", fg=SUCCESS)
+            cv2.putText(frame, f"REKAM: {len(buffer_sequence)} frame", (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+
+    landmarks_sebelumnya = landmarks_utama
 
     if display_size is None:
         orig_h, orig_w = frame.shape[:2]
-        target_w = 720
-        target_h = int(target_w * orig_h / orig_w)
+        skala = min(MAX_VIDEO_W / orig_w, MAX_VIDEO_H / orig_h)
+        target_w = int(orig_w * skala)
+        target_h = int(orig_h * skala)
         display_size = (target_w, target_h)
 
     frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -249,7 +432,7 @@ def update_frame():
     video_label.imgtk = frame_photo
     video_label.config(image=frame_photo)
 
-    root.after(15, update_frame)
+    root.after(FRAME_INTERVAL_MS, update_frame)
 
 root.protocol("WM_DELETE_WINDOW", on_close)
 update_frame()

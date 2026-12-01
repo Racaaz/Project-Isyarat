@@ -8,33 +8,35 @@ import os
 MODEL_PATH = "hand_landmarker.task"
 CSV_PATH = "bisindo_test_fresh.csv"
 
-TARGET_LETTERS = ['a', 'm', 'n', 'u', 'y']
+TARGET_LETTERS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j',
+                  'k', 'l', 'm', 'n', 'o']
 
 base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
 options = vision.HandLandmarkerOptions(base_options=base_options, num_hands=2)
 detector = vision.HandLandmarker.create_from_options(options)
 
-def normalize_single_hand(hand_landmarks):
+def normalize_single_hand_xyz(hand_landmarks):
     wrist = hand_landmarks[0]
     coords = []
     for point in hand_landmarks:
         coords.append(point.x - wrist.x)
         coords.append(point.y - wrist.y)
+        coords.append(point.z - wrist.z)
     max_val = max(abs(v) for v in coords)
     coords = [v / max_val for v in coords]
     return coords
 
 def get_two_hand_features(result):
-    features = {'Left': [0.0] * 42, 'Right': [0.0] * 42}
+    features = {'Left': [0.0] * 63, 'Right': [0.0] * 63}
     for i, hand in enumerate(result.hand_landmarks):
         handedness = result.handedness[i][0].category_name
-        features[handedness] = normalize_single_hand(hand)
+        features[handedness] = normalize_single_hand_xyz(hand)
     return features['Left'] + features['Right']
 
 if not os.path.exists(CSV_PATH):
     with open(CSV_PATH, 'w', newline='') as f:
         writer = csv.writer(f)
-        header = [f'{hand}_{axis}{i}' for hand in ('L', 'R') for i in range(21) for axis in ('x', 'y')]
+        header = [f'{hand}_{axis}{i}' for hand in ('L', 'R') for i in range(21) for axis in ('x', 'y', 'z')]
         header.append('label')
         writer.writerow(header)
 

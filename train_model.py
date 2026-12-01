@@ -4,7 +4,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
 import joblib
 
-df = pd.read_csv('bisindo_data.csv')
+df = pd.read_csv('bisindo_data_xyz.csv')
+# df = pd.read_csv('bisindo_data.csv')
 print(df.shape)
 print(df['label'].value_counts())
 
@@ -26,5 +27,6 @@ cm = confusion_matrix(y_test, y_pred, labels=sorted(y.unique()))
 cm_df = pd.DataFrame(cm, index=sorted(y.unique()), columns=sorted(y.unique()))
 print(cm_df)
 
-joblib.dump(model, 'bisindo_model.pkl')
+# joblib.dump(model, 'bisindo_model.pkl')
+joblib.dump(model, 'bisindo_model_xyz.pkl')
 print("Model disimpan!")

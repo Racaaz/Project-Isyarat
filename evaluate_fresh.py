@@ -2,7 +2,7 @@ import pandas as pd
 import joblib
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 
-model = joblib.load('bisindo_model.pkl')
+model = joblib.load('bisindo_model_xyz.pkl')
 
 df_fresh = pd.read_csv('bisindo_test_fresh.csv')
 
@@ -17,12 +17,11 @@ print()
 print(classification_report(y_fresh, y_pred))
 print()
 
-all_labels = sorted(model.classes_)
+all_labels = sorted(set(model.classes_) & set(y_fresh))
 
 cm = confusion_matrix(y_fresh, y_pred, labels=all_labels)
 cm_df = pd.DataFrame(cm, index=all_labels, columns=all_labels)
 print(cm_df)
-
 
 
 # cm = confusion_matrix(y_fresh, y_pred, labels=sorted(y_fresh.unique()))
