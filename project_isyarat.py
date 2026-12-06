@@ -11,6 +11,8 @@ import pandas as pd
 import urllib.request
 import os
 import math
+import time
+import threading
 from collections import deque
 from tensorflow.keras.models import load_model #type: ignore
 from tensorflow.keras.preprocessing.sequence import pad_sequences #type: ignore
@@ -150,7 +152,37 @@ confidence_terakhir = 0.0
 ref_photo = None
 display_size = None
 
-cap = cv2.VideoCapture(0)
+class KameraThread:
+    """Baca kamera di thread terpisah supaya frame lama tidak menumpuk di buffer."""
+    def __init__(self, index=0):
+        self.cap = cv2.VideoCapture(index)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.lock = threading.Lock()
+        self.frame = None
+        self.running = True
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self):
+        while self.running:
+            ret, frame = self.cap.read()
+            if ret:
+                with self.lock:
+                    self.frame = frame
+            else:
+                time.sleep(0.01)
+
+    def read(self):
+        with self.lock:
+            frame, self.frame = self.frame, None
+        return (frame is not None), frame
+
+    def release(self):
+        self.running = False
+        self.thread.join(timeout=1)
+        self.cap.release()
+
+cap = KameraThread(0)
 
 # ==== SETUP JENDELA ====
 root = tk.Tk()
@@ -427,7 +459,7 @@ def update_frame():
         display_size = (target_w, target_h)
 
     frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    frame_pil = Image.fromarray(frame_rgb).resize(display_size)
+    frame_pil = Image.fromarray(cv2.resize(frame_rgb, display_size))
     frame_photo = ImageTk.PhotoImage(frame_pil)
     video_label.imgtk = frame_photo
     video_label.config(image=frame_photo)
