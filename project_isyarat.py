@@ -17,6 +17,12 @@ from collections import deque
 from tensorflow.keras.models import load_model #type: ignore
 from tensorflow.keras.preprocessing.sequence import pad_sequences #type: ignore
 
+try:
+    import pyvirtualcam
+except ImportError:
+    pyvirtualcam = None
+
+
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 MODEL_PATH = "hand_landmarker.task"
 CLASSIFIER_PATH = "bisindo_model_xyz.pkl"
@@ -33,8 +39,18 @@ GRACE_PERIOD = 25
 AMBANG_DIAM = 0.03
 MIN_PANJANG_SEQUENCE = 10
 MAKS_PANJANG_SEQUENCE = 150
+PREROLL_FRAMES = 12
+TOLERANSI_HILANG = 8
 
 FRAME_INTERVAL_MS = 15
+
+# Virtual camera (untuk Discord/Zoom/dll). Set False untuk mematikan sepenuhnya.
+VIRTUAL_CAM_AKTIF = True
+HASIL_TAMPIL_DETIK = 5
+VCAM_TAMPIL_LANDMARK = True   # True = garis & titik tangan ikut tampil di Discord/Zoom
+GESTUR_TOGGLE_AKTIF = True    # Mode Terjemah: tahan tangan di zona atas = mulai/selesai susun kata
+ZONA_ATAS_Y = 0.4             # seluruh tangan harus di atas batas ini (0 = atas frame, 1 = bawah)
+ZONA_TAHAN_DETIK = 1.0        # lama menahan sebelum gestur terpicu
 
 MAX_VIDEO_W = 880
 MAX_VIDEO_H = 500
@@ -64,8 +80,21 @@ if not os.path.exists(MODEL_PATH):
     print("Selesai.")
 
 base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
-options = vision.HandLandmarkerOptions(base_options=base_options, num_hands=2)
+options = vision.HandLandmarkerOptions(
+    base_options=base_options, num_hands=2,
+    running_mode=vision.RunningMode.VIDEO,
+    min_hand_detection_confidence=0.3,
+    min_hand_presence_confidence=0.3,
+    min_tracking_confidence=0.3)
 detector = vision.HandLandmarker.create_from_options(options)
+_ts_terakhir = [0]
+
+def deteksi(mp_image):
+    ts = int(time.monotonic() * 1000)
+    if ts <= _ts_terakhir[0]:
+        ts = _ts_terakhir[0] + 1
+    _ts_terakhir[0] = ts
+    return detector.detect_for_video(mp_image, ts)
 
 classifier = joblib.load(CLASSIFIER_PATH)
 KOLOM_FITUR = [f'{hand}_{axis}{i}' for hand in ('L', 'R') for i in range(21) for axis in ('x', 'y', 'z')]
@@ -145,12 +174,24 @@ riwayat_valid = deque(maxlen=AMBANG_BATAS)
 gesture_status = "IDLE"   # IDLE -> RECORDING -> IDLE (full otomatis)
 landmarks_sebelumnya = None
 counter_diam = 0
+counter_hilang = 0
+preroll = deque(maxlen=PREROLL_FRAMES)
 buffer_sequence = []
 kata_tebakan_terakhir = None
 confidence_terakhir = 0.0
 
 ref_photo = None
 display_size = None
+
+vcam = None
+waktu_hasil_terakhir = 0.0
+riwayat_terjemah = deque(maxlen=8)
+huruf_terjemah_terakhir = None
+susun_aktif = False
+kata_susun = []
+huruf_terakhir_ditambah = None
+waktu_zona_mulai = None
+zona_sudah_picu = False
 
 class KameraThread:
     """Baca kamera di thread terpisah supaya frame lama tidak menumpuk di buffer."""
@@ -278,6 +319,11 @@ btn_kata_baru.pack(side="left", padx=8)
 
 def on_close():
     cap.release()
+    if vcam is not None:
+        try:
+            vcam.close()
+        except Exception:
+            pass
     root.destroy()
 
 btn_keluar = ttk.Button(tombol_frame, text="Keluar", style="Danger.TButton", command=on_close)
@@ -287,7 +333,12 @@ def ganti_mode(mode_baru):
     global current_mode, kata_target, index_huruf, riwayat_valid
     global gesture_status, buffer_sequence, counter_diam
     global kata_tebakan_terakhir, confidence_terakhir
+    global susun_aktif, huruf_terakhir_ditambah
 
+    susun_aktif = False
+    kata_susun.clear()
+    huruf_terakhir_ditambah = None
+    root.focus_set()   # supaya tombol Spasi tidak menekan tombol yang sedang fokus
     current_mode = mode_baru
     kata_target = []
     index_huruf = 0
@@ -295,20 +346,23 @@ def ganti_mode(mode_baru):
     gesture_status = "IDLE"
     buffer_sequence = []
     counter_diam = 0
+    preroll.clear()
     kata_tebakan_terakhir = None
     confidence_terakhir = 0.0
 
     if mode_baru == "huruf":
         btn_mode_huruf.config(style="ModeActive.TButton")
         btn_mode_gerakan.config(style="Mode.TButton")
+        btn_mode_terjemah.config(style="Mode.TButton")
         btn_kata_baru.pack(side="left", padx=8)
         progress_bar.pack(pady=(2, 8))
         hasil_card.pack_forget()
         status_label.config(text="Klik 'Kata Baru' untuk mulai", fg=TEXT_MAIN)
         progress_text_label.config(text="")
-    else:
+    elif mode_baru == "gerakan":
         btn_mode_gerakan.config(style="ModeActive.TButton")
         btn_mode_huruf.config(style="Mode.TButton")
+        btn_mode_terjemah.config(style="Mode.TButton")
         btn_kata_baru.pack_forget()
         progress_bar.pack_forget()
         ref_label.place_forget()
@@ -316,6 +370,19 @@ def ganti_mode(mode_baru):
         status_label.config(text="Peragakan gerakan di depan kamera", fg=TEXT_MAIN)
         progress_text_label.config(text="")
         hasil_word_label.config(text="—", fg=TEXT_MUTED)
+        hasil_conf_label.config(text="")
+    else:
+        btn_mode_terjemah.config(style="ModeActive.TButton")
+        btn_mode_huruf.config(style="Mode.TButton")
+        btn_mode_gerakan.config(style="Mode.TButton")
+        btn_kata_baru.pack_forget()
+        progress_bar.pack_forget()
+        ref_label.place_forget()
+        riwayat_terjemah.clear()
+        hasil_card.pack(fill="x", padx=20, pady=(0, 8), before=tombol_frame)
+        status_label.config(text="Tunjukkan isyarat huruf di depan kamera", fg=TEXT_MAIN)
+        progress_text_label.config(text="")
+        hasil_word_label.config(text="--", fg=TEXT_MUTED)
         hasil_conf_label.config(text="")
 
     video_card.config(highlightbackground=ACCENT)
@@ -328,20 +395,98 @@ btn_mode_gerakan = ttk.Button(mode_frame, text="Mode Kata Isyarat", style="Mode.
                                 command=lambda: ganti_mode("gerakan"))
 btn_mode_gerakan.pack(side="left", padx=4)
 
+btn_mode_terjemah = ttk.Button(mode_frame, text="Mode Terjemah Huruf", style="Mode.TButton",
+                                 command=lambda: ganti_mode("terjemah"))
+btn_mode_terjemah.pack(side="left", padx=4)
+
+def toggle_susun():
+    """Mulai menyusun kata (kata lama dikosongkan) atau selesaikan kata."""
+    global susun_aktif, huruf_terakhir_ditambah
+    if not susun_aktif:
+        susun_aktif = True
+        kata_susun.clear()
+        huruf_terakhir_ditambah = None
+    else:
+        susun_aktif = False
+
+def tombol_spasi(event=None):
+    """Mode Terjemah: Spasi = mulai menyusun kata / selesai."""
+    if current_mode == "terjemah":
+        toggle_susun()
+
+def tombol_hapus(event=None):
+    if current_mode == "terjemah" and kata_susun:
+        kata_susun.pop()
+
+root.bind("<space>", tombol_spasi)
+root.bind("<BackSpace>", tombol_hapus)
+
+def tulis_teks(img, teks, pos, skala, warna):
+    cv2.putText(img, teks, pos, cv2.FONT_HERSHEY_SIMPLEX, skala, (0, 0, 0), 5)
+    cv2.putText(img, teks, pos, cv2.FONT_HERSHEY_SIMPLEX, skala, warna, 2)
+
+def kirim_ke_vcam(frame_asli, result=None):
+    """Kirim frame asli (tidak mirror) + landmark (opsional) + overlay hasil ke kamera virtual."""
+    global vcam, VIRTUAL_CAM_AKTIF
+    if not VIRTUAL_CAM_AKTIF or pyvirtualcam is None:
+        return
+    try:
+        out = frame_asli.copy()
+        hh, ww = out.shape[:2]
+
+        if VCAM_TAMPIL_LANDMARK and result is not None and result.hand_landmarks:
+            # Landmark dihitung dari frame yang sudah di-flip, jadi x dibalik (1 - x)
+            for hand in result.hand_landmarks:
+                titik = [(int((1 - p.x) * ww), int(p.y * hh)) for p in hand]
+                for a, b in HAND_CONNECTIONS:
+                    cv2.line(out, titik[a], titik[b], (255, 255, 255), 2)
+                for x, y in titik:
+                    cv2.circle(out, (x, y), 5, (0, 0, 0), -1)
+
+        if current_mode == "gerakan":
+            if gesture_status == "RECORDING":
+                tulis_teks(out, "Merekam gerakan...", (10, 40), 0.9, (0, 255, 255))
+            elif kata_tebakan_terakhir and time.monotonic() - waktu_hasil_terakhir < HASIL_TAMPIL_DETIK:
+                teks = f"{kata_tebakan_terakhir.replace('_', ' ').upper()} ({confidence_terakhir:.0%})"
+                tulis_teks(out, teks, (10, hh - 20), 1.2, (0, 255, 0))
+        elif current_mode == "terjemah":
+            if huruf_terjemah_terakhir:
+                tulis_teks(out, huruf_terjemah_terakhir.upper(), (10, hh - 20), 2.0, (0, 255, 0))
+            if kata_susun:
+                tulis_teks(out, ''.join(kata_susun).upper(), (10, 50), 1.5, (0, 255, 255))
+        elif kata_target:
+            kata = ''.join(kata_target).upper()
+            if index_huruf >= len(kata_target):
+                tulis_teks(out, f"Selesai: {kata}", (10, hh - 20), 1.2, (0, 255, 0))
+            else:
+                teks = f"{kata}  huruf {index_huruf + 1}/{len(kata_target)}: {kata_target[index_huruf].upper()}"
+                tulis_teks(out, teks, (10, hh - 20), 1.0, (255, 255, 255))
+
+        if vcam is None:
+            vcam = pyvirtualcam.Camera(width=ww, height=hh, fps=30, fmt=pyvirtualcam.PixelFormat.BGR)
+            print(f"Virtual camera aktif: {vcam.device} ({ww}x{hh})")
+        vcam.send(out)
+    except Exception as e:
+        print(f"Virtual camera dimatikan karena error: {e}")
+        VIRTUAL_CAM_AKTIF = False
+
 def update_frame():
     global index_huruf, ref_photo, display_size
-    global gesture_status, landmarks_sebelumnya, counter_diam, buffer_sequence
-    global kata_tebakan_terakhir, confidence_terakhir
+    global waktu_hasil_terakhir
+    global gesture_status, landmarks_sebelumnya, counter_diam, buffer_sequence, counter_hilang
+    global kata_tebakan_terakhir, confidence_terakhir, huruf_terjemah_terakhir
+    global huruf_terakhir_ditambah, waktu_zona_mulai, zona_sudah_picu
 
     ret, frame = cap.read()
     if not ret:
         root.after(FRAME_INTERVAL_MS, update_frame)
         return
 
+    frame_asli = frame  # orientasi asli (tidak mirror) untuk virtual camera
     frame = cv2.flip(frame, 1)
     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-    result = detector.detect(mp_image)
+    result = deteksi(mp_image)
 
     h, w, _ = frame.shape
     skor_gerakan = 0.0
@@ -406,10 +551,16 @@ def update_frame():
     elif current_mode == "gerakan":
 
         if gesture_status == "IDLE":
-            if skor_gerakan > AMBANG_GERAK:
+            if result.hand_landmarks:
+                preroll.append(get_two_hand_features_xy(result))
+            else:
+                preroll.clear()
+            if skor_gerakan > AMBANG_GERAK and preroll:
                 gesture_status = "RECORDING"
-                buffer_sequence = []
+                buffer_sequence = list(preroll)
+                preroll.clear()
                 counter_diam = 0
+                counter_hilang = 0
             status_label.config(text="Peragakan gerakan di depan kamera", fg=TEXT_MAIN)
 
         elif gesture_status == "RECORDING":
@@ -417,8 +568,15 @@ def update_frame():
                 fitur = get_two_hand_features_xy(result)
                 buffer_sequence.append(fitur)
                 counter_diam = counter_diam + 1 if skor_gerakan < AMBANG_DIAM else 0
+                counter_hilang = 0
             else:
-                counter_diam = GRACE_PERIOD
+                counter_hilang += 1
+                if buffer_sequence:
+                    buffer_sequence.append(buffer_sequence[-1])
+                if counter_hilang > TOLERANSI_HILANG:
+                    counter_diam = GRACE_PERIOD
+                    del buffer_sequence[-counter_hilang:]
+                    counter_hilang = 0
 
             berhenti_paksa = len(buffer_sequence) >= MAKS_PANJANG_SEQUENCE
 
@@ -426,6 +584,7 @@ def update_frame():
                 gesture_status = "IDLE"
                 if len(buffer_sequence) >= MIN_PANJANG_SEQUENCE:
                     kata_tebakan_terakhir, confidence_terakhir = prediksi_gerakan(buffer_sequence)
+                    waktu_hasil_terakhir = time.monotonic()
 
                     if confidence_terakhir >= 0.75:
                         warna_hasil = SUCCESS
@@ -449,6 +608,70 @@ def update_frame():
             cv2.putText(frame, f"REKAM: {len(buffer_sequence)} frame", (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
+    elif current_mode == "terjemah":
+        if GESTUR_TOGGLE_AKTIF:
+            cv2.line(frame, (0, int(ZONA_ATAS_Y * h)), (w, int(ZONA_ATAS_Y * h)), (0, 255, 255), 1)
+        di_zona = bool(GESTUR_TOGGLE_AKTIF and result.hand_landmarks and
+                       max(p.y for hand in result.hand_landmarks for p in hand) < ZONA_ATAS_Y)
+        if di_zona:
+            sekarang = time.monotonic()
+            if waktu_zona_mulai is None:
+                waktu_zona_mulai = sekarang
+            if sekarang - waktu_zona_mulai >= ZONA_TAHAN_DETIK and not zona_sudah_picu:
+                toggle_susun()
+                zona_sudah_picu = True
+            riwayat_terjemah.append(None)   # tangan di zona bukan huruf
+        else:
+            waktu_zona_mulai = None
+            zona_sudah_picu = False
+            if result.hand_landmarks:
+                fitur = get_two_hand_features_xyz(result)
+                huruf_tebakan, confidence = predict_with_confidence(fitur)
+                riwayat_terjemah.append(str(huruf_tebakan) if confidence >= CONFIDENCE_MIN else None)
+            else:
+                riwayat_terjemah.append(None)
+
+        kandidat = [x for x in riwayat_terjemah if x]
+        huruf_stabil = None
+        if kandidat:
+            terbanyak = max(set(kandidat), key=kandidat.count)
+            if kandidat.count(terbanyak) >= 5:
+                huruf_stabil = terbanyak
+        huruf_terjemah_terakhir = huruf_stabil
+
+        if susun_aktif and huruf_stabil and huruf_stabil != huruf_terakhir_ditambah:
+            kata_susun.append(huruf_stabil)
+            huruf_terakhir_ditambah = huruf_stabil
+        elif not huruf_stabil:
+            huruf_terakhir_ditambah = None
+
+        if huruf_stabil:
+            hasil_word_label.config(text=huruf_stabil.upper(), fg=SUCCESS)
+            hasil_conf_label.config(text="Huruf terdeteksi", fg=SUCCESS)
+            video_card.config(highlightbackground=SUCCESS)
+            tulis_teks(frame, huruf_stabil.upper(), (10, h - 20), 2.0, (0, 255, 0))
+        else:
+            hasil_word_label.config(text="--", fg=TEXT_MUTED)
+            hasil_conf_label.config(text="Tunjukkan isyarat huruf", fg=TEXT_MUTED)
+            video_card.config(highlightbackground=ACCENT)
+
+        if susun_aktif or kata_susun:
+            kata_gabung = ''.join(kata_susun).upper()
+            warna_kata = WARNING if susun_aktif else SUCCESS
+            hasil_word_label.config(text=kata_gabung if kata_gabung else "...", fg=warna_kata)
+            if susun_aktif:
+                hasil_conf_label.config(text="Menyusun kata...  (Spasi = selesai, Backspace = hapus)", fg=warna_kata)
+                status_label.config(text="MENYUSUN KATA...", fg=WARNING)
+            else:
+                hasil_conf_label.config(text="Kata selesai  (Spasi = susun kata baru)", fg=warna_kata)
+                status_label.config(text=f"Kata: {kata_gabung}", fg=SUCCESS)
+            tulis_teks(frame, kata_gabung, (10, 40), 1.2, (0, 255, 255))
+
+    if current_mode == "gerakan":
+        warna_skor = (0, 255, 0) if skor_gerakan > AMBANG_GERAK else (255, 255, 255)
+        cv2.putText(frame, f"gerak: {skor_gerakan:.3f} (mulai>{AMBANG_GERAK} diam<{AMBANG_DIAM})",
+                    (10, h - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.6, warna_skor, 2)
+
     landmarks_sebelumnya = landmarks_utama
 
     if display_size is None:
@@ -463,6 +686,8 @@ def update_frame():
     frame_photo = ImageTk.PhotoImage(frame_pil)
     video_label.imgtk = frame_photo
     video_label.config(image=frame_photo)
+
+    kirim_ke_vcam(frame_asli, result)
 
     root.after(FRAME_INTERVAL_MS, update_frame)
 
