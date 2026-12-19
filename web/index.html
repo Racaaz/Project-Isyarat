@@ -18,6 +18,7 @@ canvas{display:block;margin:0 auto;max-width:100%;max-height:68vh}video{display:
 .card{background:var(--card);border-radius:10px;padding:10px;margin:6px 0;text-align:center}
 #hasil{font-size:30px;font-weight:800;color:var(--mu);word-break:break-word}
 #info{font-size:14px;color:var(--mu)}
+#wrap{position:relative}#ref{position:absolute;top:8px;right:8px;width:28%;max-width:130px;border:2px solid var(--acc);border-radius:8px;background:#1e1e2e;display:none}
 #bar{height:10px;background:#1e1e2e;border-radius:5px;overflow:hidden}
 #bar i{display:block;height:100%;width:0;background:var(--ok)}
 .p{display:none}
@@ -30,7 +31,7 @@ canvas{display:block;margin:0 auto;max-width:100%;max-height:68vh}video{display:
 <button data-m="terj">Terjemah Huruf</button>
 <button id="dg" style="display:none">Ganti ke CPU</button>
 </div>
-<div id="wrap"><canvas id="c" width="640" height="480"></canvas></div>
+<div id="wrap"><canvas id="c" width="640" height="480"></canvas><img id="ref" alt="Panduan huruf"></div>
 <video id="v" playsinline muted></video>
 <div class="card"><div id="hasil">&mdash;</div><div id="info">Tekan "Mulai kamera"</div><div id="bar"><i></i></div><div id="fps" style="font-size:12px;color:var(--mu);margin-top:4px"></div></div>
 
@@ -120,9 +121,17 @@ addEventListener('keydown', e => {
 });
 
 function teks(t, x, y, sz, col) { ctx.font = `bold ${sz}px sans-serif`; ctx.lineWidth = 5; ctx.strokeStyle = '#000'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y); }
+function panduan() {
+  const im = $('ref'), ada = mode === 'huruf' && S.target && S.idx < S.target.length;
+  if (!ada) { im.style.display = 'none'; return; }
+  const src = '../reference_images/' + S.target[S.idx].toUpperCase() + '.png';
+  if (im.getAttribute('src') !== src) im.src = src;
+  im.style.display = 'block';
+}
 function tampil(t, col, info) { $('hasil').textContent = t; $('hasil').style.color = col; if (info !== undefined) $('info').textContent = info; }
 
 function step(r) {
+  panduan();
   const ada = r.landmarks.length > 0, W = cv.width, H = cv.height;
   const lm = ada ? r.landmarks[0] : null, sk = ada ? skor(lm, prevLm) : 0; prevLm = lm;
 
