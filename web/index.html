@@ -14,7 +14,7 @@ button.on,#go{background:var(--acc);color:#1e1e2e}
 button.bad{background:var(--bad);color:#1e1e2e}
 input{background:var(--card);color:var(--tx);flex:1;min-width:0}
 #wrap{border:3px solid var(--acc);border-radius:10px;overflow:hidden;background:#000}
-canvas{width:100%;display:block}video{display:none}
+canvas{display:block;margin:0 auto;max-width:100%;max-height:68vh}video{display:none}
 .card{background:var(--card);border-radius:10px;padding:10px;margin:6px 0;text-align:center}
 #hasil{font-size:30px;font-weight:800;color:var(--mu);word-break:break-word}
 #info{font-size:14px;color:var(--mu)}
@@ -46,7 +46,7 @@ canvas{width:100%;display:block}video{display:none}
 import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
-const CFG = {confHuruf:.6, konfKata:.75, gerak:.05, diam:.03, grace:25, minSeq:10, maxSeq:150, preroll:12, toleransi:8, zonaY:.4, zonaDetik:1};
+const CFG = {confHuruf:.75, winTerj:12, needTerj:10, winEja:20, needEja:17, konfKata:.75, gerak:.05, diam:.03, grace:25, minSeq:10, maxSeq:150, preroll:12, toleransi:8, zonaY:.4, zonaDetik:1};
 const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 const $ = id => document.getElementById(id);
 const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
@@ -131,12 +131,12 @@ function step(r) {
     if (S.idx >= S.target.length) { tampil('SELESAI: ' + S.target.join('').toUpperCase(), 'var(--ok)', 'Semua huruf berhasil dieja'); return; }
     const tg = S.target[S.idx]; let ok = false;
     if (ada) { const [h, c] = prediksiHuruf(fitur(r, true)); ok = h === tg && c >= CFG.confHuruf; }
-    S.riw.push(ok); if (S.riw.length > 15) S.riw.shift();
+    S.riw.push(ok); if (S.riw.length > CFG.winEja) S.riw.shift();
     const n = S.riw.filter(Boolean).length;
-    if (n >= 12 && S.riw.length === 15) { S.idx++; S.riw = []; }
+    if (n >= CFG.needEja && S.riw.length === CFG.winEja) { S.idx++; S.riw = []; }
     if (S.idx < S.target.length) {
-      tampil(S.target[S.idx].toUpperCase(), 'var(--acc)', `Kata ${S.target.join('').toUpperCase()}: huruf ${S.idx + 1}/${S.target.length}. Tahan pose (${n}/12)`);
-      $('bar').firstChild.style.width = (n / 12 * 100) + '%';
+      tampil(S.target[S.idx].toUpperCase(), 'var(--acc)', `Kata ${S.target.join('').toUpperCase()}: huruf ${S.idx + 1}/${S.target.length}. Tahan pose (${n}/${CFG.needEja})`);
+      $('bar').firstChild.style.width = (n / CFG.needEja * 100) + '%';
     }
   } else if (mode === 'kata') {
     if (!S.rec) {
@@ -171,9 +171,9 @@ function step(r) {
       S.zonaMulai = null; S.zonaPicu = false;
       if (ada) { const [h, c] = prediksiHuruf(fitur(r, true)); S.riw.push(c >= CFG.confHuruf ? h : null); } else S.riw.push(null);
     }
-    if (S.riw.length > 8) S.riw.shift();
+    if (S.riw.length > CFG.winTerj) S.riw.shift();
     const kand = S.riw.filter(Boolean);
-    if (kand.length) { const top = kand.sort((a, b) => kand.filter(x => x === b).length - kand.filter(x => x === a).length)[0]; if (kand.filter(x => x === top).length >= 5) stabil = top; }
+    if (kand.length) { const top = kand.sort((a, b) => kand.filter(x => x === b).length - kand.filter(x => x === a).length)[0]; if (kand.filter(x => x === top).length >= CFG.needTerj) stabil = top; }
     if (S.susun && stabil && stabil !== S.lastAdd) { S.kata.push(stabil); S.lastAdd = stabil; } else if (!stabil) S.lastAdd = null;
     const kal = S.kalimat.join(' ').toUpperCase(), kt = S.kata.join('').toUpperCase();
     const tx = [kal, kt || (S.susun ? '...' : '')].filter(Boolean).join(' ');
@@ -188,6 +188,7 @@ let lastT = -1, tsLast = 0, nF = 0, dMs = 0, tFps = 0, DELEGATE = '';
 function loop() {
   requestAnimationFrame(loop);
   if (video.readyState < 2 || video.currentTime === lastT) return; lastT = video.currentTime;
+  if (video.videoWidth && (cv.width !== video.videoWidth || cv.height !== video.videoHeight)) { cv.width = video.videoWidth; cv.height = video.videoHeight; prevLm = null; }
   ctx.save(); ctx.scale(-1, 1); ctx.drawImage(video, -cv.width, 0, cv.width, cv.height); ctx.restore();
   let ts = performance.now(); if (ts <= tsLast) ts = tsLast + 1; tsLast = ts;
   const t0 = performance.now();
@@ -217,7 +218,7 @@ $('go').onclick = async () => {
     mk = d => HandLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: MODEL, delegate: d }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .3, minHandPresenceConfidence: .3, minTrackingConfidence: .3 });
     try { hl = await mk('CPU'); DELEGATE = 'CPU'; } catch { hl = await mk('GPU'); DELEGATE = 'GPU'; }
     $('dg').style.display = ''; $('dg').textContent = 'Ganti ke ' + (DELEGATE === 'GPU' ? 'CPU' : 'GPU');
-    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 } }, audio: false });
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 480 } }, audio: false });
     await video.play(); cv.width = video.videoWidth; cv.height = video.videoHeight;
     reset(); loop();
   } catch (e) {
