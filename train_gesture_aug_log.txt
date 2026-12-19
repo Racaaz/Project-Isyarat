@@ -1,0 +1,63 @@
+Kelas: ['cantik' 'ganteng' 'i_love_you' 'maaf' 'sama_sama' 'terima_kasih'
+ 'tolong']
+X_train shape: (1400, 83, 84), X_test shape: (35, 83, 84)
+Epoch 1/60
+44/44 - 6s - 127ms/step - accuracy: 0.5300 - loss: 1.3397 - val_accuracy: 0.8571 - val_loss: 0.5713
+Epoch 2/60
+44/44 - 2s - 49ms/step - accuracy: 0.7893 - loss: 0.5790 - val_accuracy: 0.9143 - val_loss: 0.3150
+Epoch 3/60
+44/44 - 3s - 58ms/step - accuracy: 0.8779 - loss: 0.3880 - val_accuracy: 0.9714 - val_loss: 0.1424
+Epoch 4/60
+44/44 - 3s - 61ms/step - accuracy: 0.9336 - loss: 0.2510 - val_accuracy: 0.9714 - val_loss: 0.0885
+Epoch 5/60
+44/44 - 2s - 54ms/step - accuracy: 0.9329 - loss: 0.2418 - val_accuracy: 0.9714 - val_loss: 0.0769
+Epoch 6/60
+44/44 - 3s - 62ms/step - accuracy: 0.9479 - loss: 0.1905 - val_accuracy: 1.0000 - val_loss: 0.0385
+Epoch 7/60
+44/44 - 2s - 57ms/step - accuracy: 0.9743 - loss: 0.1189 - val_accuracy: 1.0000 - val_loss: 0.0159
+Epoch 8/60
+44/44 - 3s - 61ms/step - accuracy: 0.9814 - loss: 0.1068 - val_accuracy: 1.0000 - val_loss: 0.0292
+Epoch 9/60
+44/44 - 3s - 61ms/step - accuracy: 0.9807 - loss: 0.0730 - val_accuracy: 1.0000 - val_loss: 0.0116
+Epoch 10/60
+44/44 - 2s - 52ms/step - accuracy: 0.9700 - loss: 0.1157 - val_accuracy: 1.0000 - val_loss: 0.0211
+Epoch 11/60
+44/44 - 2s - 49ms/step - accuracy: 0.9807 - loss: 0.0828 - val_accuracy: 1.0000 - val_loss: 0.0086
+Epoch 12/60
+44/44 - 3s - 60ms/step - accuracy: 0.9743 - loss: 0.1030 - val_accuracy: 0.9714 - val_loss: 0.1381
+Epoch 13/60
+44/44 - 3s - 59ms/step - accuracy: 0.8586 - loss: 0.5004 - val_accuracy: 0.8286 - val_loss: 0.3489
+Epoch 14/60
+44/44 - 2s - 54ms/step - accuracy: 0.8493 - loss: 0.3335 - val_accuracy: 0.9714 - val_loss: 0.2417
+Epoch 15/60
+44/44 - 3s - 64ms/step - accuracy: 0.8793 - loss: 0.5770 - val_accuracy: 0.8286 - val_loss: 0.8595
+Epoch 16/60
+44/44 - 3s - 58ms/step - accuracy: 0.8064 - loss: 0.5597 - val_accuracy: 0.8571 - val_loss: 0.2263
+Epoch 17/60
+44/44 - 3s - 59ms/step - accuracy: 0.8979 - loss: 0.2769 - val_accuracy: 0.9429 - val_loss: 0.1591
+Epoch 18/60
+44/44 - 3s - 59ms/step - accuracy: 0.9529 - loss: 0.1576 - val_accuracy: 0.9714 - val_loss: 0.0824
+Epoch 19/60
+44/44 - 3s - 59ms/step - accuracy: 0.9721 - loss: 0.1122 - val_accuracy: 1.0000 - val_loss: 0.0211
+Epoch 20/60
+44/44 - 3s - 58ms/step - accuracy: 0.9671 - loss: 0.1184 - val_accuracy: 0.9714 - val_loss: 0.0800
+Epoch 21/60
+44/44 - 2s - 44ms/step - accuracy: 0.9707 - loss: 0.1154 - val_accuracy: 1.0000 - val_loss: 0.0201
+
+Akurasi model BARU (augmentasi) pada 35 sampel uji: 100.00%
+Akurasi model LAMA pada sampel uji yang sama: 100.00%
+              precision    recall  f1-score   support
+
+      cantik       1.00      1.00      1.00         5
+     ganteng       1.00      1.00      1.00         5
+  i_love_you       1.00      1.00      1.00         5
+        maaf       1.00      1.00      1.00         5
+   sama_sama       1.00      1.00      1.00         5
+terima_kasih       1.00      1.00      1.00         5
+      tolong       1.00      1.00      1.00         5
+
+    accuracy                           1.00        35
+   macro avg       1.00      1.00      1.00        35
+weighted avg       1.00      1.00      1.00        35
+
+Model disimpan ke gesture_model_aug.keras (model lama tidak diubah).

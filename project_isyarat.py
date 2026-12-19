@@ -22,13 +22,22 @@ try:
 except ImportError:
     pyvirtualcam = None
 
+import queue
+try:
+    import pyttsx3
+except ImportError:
+    pyttsx3 = None
+
 
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 MODEL_PATH = "hand_landmarker.task"
-CLASSIFIER_PATH = "bisindo_model_xyz.pkl"
+# CLASSIFIER_PATH = "bisindo_model_xyz.pkl"          # LAMA (huruf)
+CLASSIFIER_PATH = "bisindo_model_xyz_aug.pkl"         # BARU (huruf, augmentasi)
 REFERENCE_DIR = "reference_images"
-GESTURE_MODEL_PATH = "gesture_model.keras"
-GESTURE_DATASET_FILE = "gesture_dataset.npz"
+# GESTURE_MODEL_PATH = "gesture_model.keras"         # LAMA (kata)
+GESTURE_MODEL_PATH = "gesture_model_aug.keras"        # BARU (kata, augmentasi)
+# GESTURE_DATASET_FILE = "gesture_dataset.npz"       # LAMA (kata)
+GESTURE_DATASET_FILE = "gesture_dataset_aug.npz"      # BARU (kata, augmentasi)
 
 AMBANG_BATAS = 15
 MINIMAL_VALID = 12
@@ -46,8 +55,13 @@ FRAME_INTERVAL_MS = 15
 
 # Virtual camera (untuk Discord/Zoom/dll). Set False untuk mematikan sepenuhnya.
 VIRTUAL_CAM_AKTIF = True
+KAMERA_SUMBER = 0   # 0 = webcam laptop, 1/2 = kamera HP (DroidCam/Iriun/Camo), atau alamat "http://IP:8080/video" (IP Webcam)
 HASIL_TAMPIL_DETIK = 5
+KONFIDENSI_MIN_KATA = 0.85   # Mode Kata: di bawah ini hasilnya dianggap "belum terdaftar" ubah disini untuk menyesuaikan sensi
 VCAM_TAMPIL_LANDMARK = True   # True = garis & titik tangan ikut tampil di Discord/Zoom
+TTS_AKTIF = True              # Mode Terjemah: suara (butuh: pip install pyttsx3)
+TTS_BACA_TIAP_KATA = True     # True = tiap kata selesai langsung dibacakan; Enter = baca seluruh kalimat
+TTS_BACA_SELURUH_KALIMAT = True  # True = saat kata selesai, yang dibacakan seluruh kalimat (bukan hanya kata terakhir)
 GESTUR_TOGGLE_AKTIF = True    # Mode Terjemah: tahan tangan di zona atas = mulai/selesai susun kata
 ZONA_ATAS_Y = 0.4             # seluruh tangan harus di atas batas ini (0 = atas frame, 1 = bawah)
 ZONA_TAHAN_DETIK = 1.0        # lama menahan sebelum gestur terpicu
@@ -192,6 +206,46 @@ kata_susun = []
 huruf_terakhir_ditambah = None
 waktu_zona_mulai = None
 zona_sudah_picu = False
+kalimat = []
+
+_antrean_suara = queue.Queue()
+_thread_suara = None
+
+def _loop_suara():
+    while True:
+        teks = _antrean_suara.get()
+        mesin = None
+        try:
+            # Mesin baru tiap pembacaan: mesin yang dipakai ulang sering macet di Windows
+            mesin = pyttsx3.init()
+            mesin.setProperty('rate', 150)
+            for suara in mesin.getProperty('voices'):
+                if 'indones' in suara.name.lower():
+                    mesin.setProperty('voice', suara.id)
+                    break
+            mesin.say(teks)
+            mesin.runAndWait()
+        except Exception as e:
+            print(f"Error suara: {e}")
+        finally:
+            try:
+                if mesin is not None:
+                    mesin.stop()
+            except Exception:
+                pass
+            del mesin
+
+def ucapkan(teks):
+    global _thread_suara
+    if not TTS_AKTIF or not teks.strip():
+        return
+    if pyttsx3 is None:
+        print("Suara: pyttsx3 belum terpasang (jalankan: pip install pyttsx3).")
+        return
+    if _thread_suara is None:
+        _thread_suara = threading.Thread(target=_loop_suara, daemon=True)
+        _thread_suara.start()
+    _antrean_suara.put(teks)
 
 class KameraThread:
     """Baca kamera di thread terpisah supaya frame lama tidak menumpuk di buffer."""
@@ -223,7 +277,7 @@ class KameraThread:
         self.thread.join(timeout=1)
         self.cap.release()
 
-cap = KameraThread(0)
+cap = KameraThread(KAMERA_SUMBER)
 
 # ==== SETUP JENDELA ====
 root = tk.Tk()
@@ -337,6 +391,7 @@ def ganti_mode(mode_baru):
 
     susun_aktif = False
     kata_susun.clear()
+    kalimat.clear()
     huruf_terakhir_ditambah = None
     root.focus_set()   # supaya tombol Spasi tidak menekan tombol yang sedang fokus
     current_mode = mode_baru
@@ -400,7 +455,7 @@ btn_mode_terjemah = ttk.Button(mode_frame, text="Mode Terjemah Huruf", style="Mo
 btn_mode_terjemah.pack(side="left", padx=4)
 
 def toggle_susun():
-    """Mulai menyusun kata (kata lama dikosongkan) atau selesaikan kata."""
+    """Mulai menyusun kata, atau selesaikan kata (masuk ke kalimat dan dibacakan)."""
     global susun_aktif, huruf_terakhir_ditambah
     if not susun_aktif:
         susun_aktif = True
@@ -408,6 +463,12 @@ def toggle_susun():
         huruf_terakhir_ditambah = None
     else:
         susun_aktif = False
+        if kata_susun:
+            kata = ''.join(kata_susun)
+            kalimat.append(kata)
+            kata_susun.clear()
+            if TTS_BACA_TIAP_KATA:
+                ucapkan(' '.join(kalimat) if TTS_BACA_SELURUH_KALIMAT else kata)
 
 def tombol_spasi(event=None):
     """Mode Terjemah: Spasi = mulai menyusun kata / selesai."""
@@ -415,11 +476,36 @@ def tombol_spasi(event=None):
         toggle_susun()
 
 def tombol_hapus(event=None):
-    if current_mode == "terjemah" and kata_susun:
+    if current_mode != "terjemah":
+        return
+    if kata_susun:
         kata_susun.pop()
+    elif not susun_aktif and kalimat:
+        kalimat.pop()
+
+def tombol_enter(event=None):
+    """Baca seluruh kalimat (termasuk kata yang sedang disusun)."""
+    if current_mode != "terjemah":
+        return
+    bagian = list(kalimat)
+    if kata_susun:
+        bagian.append(''.join(kata_susun))
+    ucapkan(' '.join(bagian))
+
+def tombol_esc(event=None):
+    """Kosongkan kalimat dan kata yang sedang disusun."""
+    global susun_aktif, huruf_terakhir_ditambah
+    if current_mode != "terjemah":
+        return
+    kalimat.clear()
+    kata_susun.clear()
+    susun_aktif = False
+    huruf_terakhir_ditambah = None
 
 root.bind("<space>", tombol_spasi)
 root.bind("<BackSpace>", tombol_hapus)
+root.bind("<Return>", tombol_enter)
+root.bind("<Escape>", tombol_esc)
 
 def tulis_teks(img, teks, pos, skala, warna):
     cv2.putText(img, teks, pos, cv2.FONT_HERSHEY_SIMPLEX, skala, (0, 0, 0), 5)
@@ -452,8 +538,9 @@ def kirim_ke_vcam(frame_asli, result=None):
         elif current_mode == "terjemah":
             if huruf_terjemah_terakhir:
                 tulis_teks(out, huruf_terjemah_terakhir.upper(), (10, hh - 20), 2.0, (0, 255, 0))
-            if kata_susun:
-                tulis_teks(out, ''.join(kata_susun).upper(), (10, 50), 1.5, (0, 255, 255))
+            teks_susun = ' '.join(kalimat + ([''.join(kata_susun)] if kata_susun else [])).upper()
+            if teks_susun:
+                tulis_teks(out, teks_susun[-32:], (10, 50), 1.1, (0, 255, 255))
         elif kata_target:
             kata = ''.join(kata_target).upper()
             if index_huruf >= len(kata_target):
@@ -586,18 +673,21 @@ def update_frame():
                     kata_tebakan_terakhir, confidence_terakhir = prediksi_gerakan(buffer_sequence)
                     waktu_hasil_terakhir = time.monotonic()
 
-                    if confidence_terakhir >= 0.75:
-                        warna_hasil = SUCCESS
-                    elif confidence_terakhir >= 0.5:
-                        warna_hasil = WARNING
+                    if confidence_terakhir < KONFIDENSI_MIN_KATA:
+                        tebakan_dekat = kata_tebakan_terakhir.replace('_', ' ').upper()
+                        conf_dekat = confidence_terakhir
+                        kata_tebakan_terakhir = None   # tidak ditampilkan di Discord
+                        hasil_word_label.config(text="BELUM TERDAFTAR", fg=DANGER)
+                        hasil_conf_label.config(
+                            text=f"Gerakan tidak dikenali (paling mirip: {tebakan_dekat} {conf_dekat:.0%})", fg=DANGER)
+                        video_card.config(highlightbackground=DANGER)
                     else:
-                        warna_hasil = DANGER
-
-                    hasil_word_label.config(
-                        text=kata_tebakan_terakhir.replace('_', ' ').upper(), fg=warna_hasil)
-                    hasil_conf_label.config(
-                        text=f"Keyakinan: {confidence_terakhir:.1%}", fg=warna_hasil)
-                    video_card.config(highlightbackground=warna_hasil)
+                        warna_hasil = SUCCESS
+                        hasil_word_label.config(
+                            text=kata_tebakan_terakhir.replace('_', ' ').upper(), fg=warna_hasil)
+                        hasil_conf_label.config(
+                            text=f"Keyakinan: {confidence_terakhir:.1%}", fg=warna_hasil)
+                        video_card.config(highlightbackground=warna_hasil)
                 else:
                     hasil_word_label.config(text="Terlalu pendek", fg=DANGER)
                     hasil_conf_label.config(text="Coba lagi")
@@ -655,17 +745,19 @@ def update_frame():
             hasil_conf_label.config(text="Tunjukkan isyarat huruf", fg=TEXT_MUTED)
             video_card.config(highlightbackground=ACCENT)
 
-        if susun_aktif or kata_susun:
+        if susun_aktif or kata_susun or kalimat:
             kata_gabung = ''.join(kata_susun).upper()
+            kalimat_teks = ' '.join(kalimat).upper()
+            tampil = ' '.join(x for x in [kalimat_teks, kata_gabung or ('...' if susun_aktif else '')] if x)
             warna_kata = WARNING if susun_aktif else SUCCESS
-            hasil_word_label.config(text=kata_gabung if kata_gabung else "...", fg=warna_kata)
+            hasil_word_label.config(text=tampil, fg=warna_kata, wraplength=700)
             if susun_aktif:
-                hasil_conf_label.config(text="Menyusun kata...  (Spasi = selesai, Backspace = hapus)", fg=warna_kata)
+                hasil_conf_label.config(text="Menyusun kata...  (Spasi = selesai kata, Backspace = hapus)", fg=warna_kata)
                 status_label.config(text="MENYUSUN KATA...", fg=WARNING)
             else:
-                hasil_conf_label.config(text="Kata selesai  (Spasi = susun kata baru)", fg=warna_kata)
-                status_label.config(text=f"Kata: {kata_gabung}", fg=SUCCESS)
-            tulis_teks(frame, kata_gabung, (10, 40), 1.2, (0, 255, 255))
+                hasil_conf_label.config(text="Spasi = kata baru, Enter = baca kalimat, Esc = kosongkan", fg=warna_kata)
+                status_label.config(text=f"Kalimat: {kalimat_teks}" if kalimat_teks else "Kata selesai", fg=SUCCESS)
+            tulis_teks(frame, tampil[-40:], (10, 40), 1.0, (0, 255, 255))
 
     if current_mode == "gerakan":
         warna_skor = (0, 255, 0) if skor_gerakan > AMBANG_GERAK else (255, 255, 255)
