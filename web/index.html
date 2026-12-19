@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BISINDO Web</title>
+<style>
+:root{--bg:#1e1e2e;--card:#2a2a3c;--acc:#7c9fff;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--tx:#f0f0f5;--mu:#9999ad}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:720px;padding:8px;background:var(--bg);color:var(--tx);font-family:system-ui,sans-serif}
+h1{font-size:18px;margin:4px 0 8px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+button,input{font:inherit;border:0;border-radius:8px;padding:10px 12px}
+button{background:var(--card);color:var(--mu);font-weight:700}
+button.on,#go{background:var(--acc);color:#1e1e2e}
+button.bad{background:var(--bad);color:#1e1e2e}
+input{background:var(--card);color:var(--tx);flex:1;min-width:0}
+#wrap{border:3px solid var(--acc);border-radius:10px;overflow:hidden;background:#000}
+canvas{width:100%;display:block}video{display:none}
+.card{background:var(--card);border-radius:10px;padding:10px;margin:6px 0;text-align:center}
+#hasil{font-size:30px;font-weight:800;color:var(--mu);word-break:break-word}
+#info{font-size:14px;color:var(--mu)}
+#bar{height:10px;background:#1e1e2e;border-radius:5px;overflow:hidden}
+#bar i{display:block;height:100%;width:0;background:var(--ok)}
+.p{display:none}
+</style></head><body>
+<h1>BISINDO Web</h1>
+<div class="row">
+<button id="go">Mulai kamera</button>
+<button data-m="huruf" class="on">Eja Huruf</button>
+<button data-m="kata">Kata Isyarat</button>
+<button data-m="terj">Terjemah Huruf</button>
+<button id="dg" style="display:none">Ganti ke CPU</button>
+</div>
+<div id="wrap"><canvas id="c" width="640" height="480"></canvas></div>
+<video id="v" playsinline muted></video>
+<div class="card"><div id="hasil">&mdash;</div><div id="info">Tekan "Mulai kamera"</div><div id="bar"><i></i></div><div id="fps" style="font-size:12px;color:var(--mu);margin-top:4px"></div></div>
+
+<div class="p" id="p-huruf" style="display:block"><div class="row">
+<input id="kt" placeholder="Ketik kata yang mau dieja"><button id="kb" class="on">Mulai eja</button></div></div>
+<div class="p" id="p-kata"><div class="card" style="font-size:13px">Peragakan gerakan di depan kamera. Rekaman mulai dan berhenti otomatis.</div></div>
+<div class="p" id="p-terj"><div class="row">
+<button id="t-sp" class="on">Mulai/Selesai kata</button><button id="t-del">Hapus</button>
+<button id="t-baca">Baca</button><button id="t-clr" class="bad">Kosongkan</button></div>
+<div class="card" style="font-size:13px">Atau tahan tangan di atas garis kuning selama 1 detik untuk mulai/selesai kata.</div></div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+const CFG = {confHuruf:.6, konfKata:.75, gerak:.05, diam:.03, grace:25, minSeq:10, maxSeq:150, preroll:12, toleransi:8, zonaY:.4, zonaDetik:1};
+const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const $ = id => document.getElementById(id);
+const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
+let fs, mk, hl, MH, MK, mode = 'huruf', prevLm = null;
+
+// ===== model (dihitung langsung di JS) =====
+const sg = x => 1 / (1 + Math.exp(-x));
+function dense(v, L) {
+  const n = L.b.length, o = L.b.slice();
+  for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x) continue; const r = L.W[i]; for (let j = 0; j < n; j++) o[j] += x * r[j]; }
+  if (L.act === 'relu') return o.map(a => Math.max(0, a));
+  if (L.act === 'softmax') { const m = Math.max(...o), e = o.map(a => Math.exp(a - m)), s = e.reduce((a, b) => a + b); return e.map(a => a / s); }
+  return o;
+}
+const argmax = v => v.reduce((k, a, i) => a > v[k] ? i : k, 0);
+function prediksiHuruf(f) { let v = f; for (const L of MH.layers) v = dense(v, L); const k = argmax(v); return [MH.classes[k], v[k]]; }
+function prediksiKata(seq) {
+  const l = MK.lstm, u = l.units; let h = new Array(u).fill(0), c = new Array(u).fill(0);
+  for (const x of seq.slice(0, MK.maxlen)) {
+    if (!x.some(a => a)) continue;
+    const z = l.b.slice();
+    for (let i = 0; i < x.length; i++) { const a = x[i]; if (a) { const r = l.Wx[i]; for (let j = 0; j < 4 * u; j++) z[j] += a * r[j]; } }
+    for (let i = 0; i < u; i++) { const a = h[i]; if (a) { const r = l.Wh[i]; for (let j = 0; j < 4 * u; j++) z[j] += a * r[j]; } }
+    const nh = [], nc = [];
+    for (let j = 0; j < u; j++) { const cc = sg(z[u + j]) * c[j] + sg(z[j]) * Math.tanh(z[2 * u + j]); nc.push(cc); nh.push(sg(z[3 * u + j]) * Math.tanh(cc)); }
+    h = nh; c = nc;
+  }
+  let v = h; for (const L of MK.dense) v = dense(v, L);
+  const k = argmax(v); return [MK.classes[k], v[k]];
+}
+
+// ===== fitur (sama dengan versi Python) =====
+function normHand(p, xyz) {
+  const w = p[0], c = [];
+  for (const q of p) { c.push(q.x - w.x, q.y - w.y); if (xyz) c.push(q.z - w.z); }
+  const m = Math.max(...c.map(Math.abs)); return c.map(a => a / m);
+}
+function fitur(r, xyz) {
+  const n = xyz ? 63 : 42, f = { Left: new Array(n).fill(0), Right: new Array(n).fill(0) };
+  r.landmarks.forEach((p, i) => { f[r.handedness[i][0].categoryName] = normHand(p, xyz); });
+  return f.Left.concat(f.Right);
+}
+function skor(cur, pv) { if (!pv) return 0; const n = Math.min(cur.length, pv.length); let t = 0; for (let i = 0; i < n; i++) t += Math.hypot(cur[i].x - pv[i].x, cur[i].y - pv[i].y); return t / n; }
+function ucap(t) { if (!t || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'id-ID'; speechSynthesis.speak(u); }
+
+// ===== state per mode =====
+let S = {};
+function reset() {
+  S = { target: [], idx: 0, riw: [], prerol: [], rec: false, buf: [], diam: 0, hilang: 0, hasilKata: null, tHasil: 0,
+        susun: false, kata: [], kalimat: [], lastAdd: null, zonaMulai: null, zonaPicu: false, huruf: null };
+  $('hasil').textContent = '\u2014'; $('hasil').style.color = 'var(--mu)'; $('bar').firstChild.style.width = '0';
+  $('info').textContent = mode === 'huruf' ? 'Ketik kata, lalu tekan Mulai eja' : mode === 'kata' ? 'Peragakan gerakan di depan kamera' : 'Tunjukkan isyarat huruf';
+}
+function toggleSusun() {
+  if (!S.susun) { S.susun = true; S.kata = []; S.lastAdd = null; }
+  else { S.susun = false; if (S.kata.length) { const k = S.kata.join(''); S.kalimat.push(k); S.kata = []; ucap(k); } }
+}
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+  mode = b.dataset.m; document.querySelectorAll('[data-m]').forEach(x => x.classList.toggle('on', x === b));
+  ['huruf', 'kata', 'terj'].forEach(m => $('p-' + m).style.display = m === mode ? 'block' : 'none'); reset();
+});
+$('kb').onclick = () => { const t = [...$('kt').value.toLowerCase()].filter(c => /[a-z]/.test(c)); if (!t.length) return; reset(); S.target = t; ucap(''); };
+$('t-sp').onclick = () => { ucap(''); toggleSusun(); };
+$('t-del').onclick = () => { if (S.kata.length) S.kata.pop(); else if (!S.susun) S.kalimat.pop(); };
+$('t-baca').onclick = () => ucap([...S.kalimat, S.kata.join('')].filter(Boolean).join(' '));
+$('t-clr').onclick = () => { S.kalimat = []; S.kata = []; S.susun = false; };
+addEventListener('keydown', e => {
+  if (mode !== 'terj' || e.target.tagName === 'INPUT') return;
+  if (e.code === 'Space') { e.preventDefault(); toggleSusun(); } else if (e.key === 'Backspace') $('t-del').click();
+  else if (e.key === 'Enter') $('t-baca').click(); else if (e.key === 'Escape') $('t-clr').click();
+});
+
+function teks(t, x, y, sz, col) { ctx.font = `bold ${sz}px sans-serif`; ctx.lineWidth = 5; ctx.strokeStyle = '#000'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y); }
+function tampil(t, col, info) { $('hasil').textContent = t; $('hasil').style.color = col; if (info !== undefined) $('info').textContent = info; }
+
+function step(r) {
+  const ada = r.landmarks.length > 0, W = cv.width, H = cv.height;
+  const lm = ada ? r.landmarks[0] : null, sk = ada ? skor(lm, prevLm) : 0; prevLm = lm;
+
+  if (mode === 'huruf') {
+    if (!S.target.length) return;
+    if (S.idx >= S.target.length) { tampil('SELESAI: ' + S.target.join('').toUpperCase(), 'var(--ok)', 'Semua huruf berhasil dieja'); return; }
+    const tg = S.target[S.idx]; let ok = false;
+    if (ada) { const [h, c] = prediksiHuruf(fitur(r, true)); ok = h === tg && c >= CFG.confHuruf; }
+    S.riw.push(ok); if (S.riw.length > 15) S.riw.shift();
+    const n = S.riw.filter(Boolean).length;
+    if (n >= 12 && S.riw.length === 15) { S.idx++; S.riw = []; }
+    if (S.idx < S.target.length) {
+      tampil(S.target[S.idx].toUpperCase(), 'var(--acc)', `Kata ${S.target.join('').toUpperCase()}: huruf ${S.idx + 1}/${S.target.length}. Tahan pose (${n}/12)`);
+      $('bar').firstChild.style.width = (n / 12 * 100) + '%';
+    }
+  } else if (mode === 'kata') {
+    if (!S.rec) {
+      if (ada) { S.prerol.push(fitur(r, false)); if (S.prerol.length > CFG.preroll) S.prerol.shift(); } else S.prerol = [];
+      if (sk > CFG.gerak && S.prerol.length) { S.rec = true; S.buf = S.prerol.slice(); S.prerol = []; S.diam = 0; S.hilang = 0; }
+    } else {
+      if (ada) { S.buf.push(fitur(r, false)); S.diam = sk < CFG.diam ? S.diam + 1 : 0; S.hilang = 0; }
+      else {
+        S.hilang++; if (S.buf.length) S.buf.push(S.buf[S.buf.length - 1]);
+        if (S.hilang > CFG.toleransi) { S.diam = CFG.grace; S.buf.length -= Math.min(S.hilang, S.buf.length); S.hilang = 0; }
+      }
+      if (S.diam >= CFG.grace || S.buf.length >= CFG.maxSeq) {
+        S.rec = false;
+        if (S.buf.length >= CFG.minSeq) {
+          const [k, c] = prediksiKata(S.buf);
+          if (c < CFG.konfKata) { S.hasilKata = null; tampil('BELUM TERDAFTAR', 'var(--bad)', `Paling mirip: ${k.replace(/_/g, ' ')} ${Math.round(c * 100)}%`); }
+          else { S.hasilKata = k.replace(/_/g, ' ').toUpperCase(); S.tHasil = performance.now(); tampil(S.hasilKata, 'var(--ok)', 'Keyakinan: ' + (c * 100).toFixed(1) + '%'); }
+        } else tampil('Terlalu pendek', 'var(--bad)', 'Coba lagi');
+        S.buf = [];
+      } else tampil('MEREKAM...', 'var(--warn)', S.buf.length + ' frame');
+    }
+    teks(`gerak: ${sk.toFixed(3)}`, 8, H - 10, 16, sk > CFG.gerak ? '#0f0' : '#fff');
+  } else {
+    ctx.strokeStyle = '#ff0'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, CFG.zonaY * H); ctx.lineTo(W, CFG.zonaY * H); ctx.stroke();
+    const zona = ada && Math.max(...r.landmarks.flat().map(p => p.y)) < CFG.zonaY;
+    let stabil = null;
+    if (zona) {
+      const t = performance.now(); if (S.zonaMulai === null) S.zonaMulai = t;
+      if (t - S.zonaMulai >= CFG.zonaDetik * 1000 && !S.zonaPicu) { toggleSusun(); S.zonaPicu = true; }
+      S.riw.push(null);
+    } else {
+      S.zonaMulai = null; S.zonaPicu = false;
+      if (ada) { const [h, c] = prediksiHuruf(fitur(r, true)); S.riw.push(c >= CFG.confHuruf ? h : null); } else S.riw.push(null);
+    }
+    if (S.riw.length > 8) S.riw.shift();
+    const kand = S.riw.filter(Boolean);
+    if (kand.length) { const top = kand.sort((a, b) => kand.filter(x => x === b).length - kand.filter(x => x === a).length)[0]; if (kand.filter(x => x === top).length >= 5) stabil = top; }
+    if (S.susun && stabil && stabil !== S.lastAdd) { S.kata.push(stabil); S.lastAdd = stabil; } else if (!stabil) S.lastAdd = null;
+    const kal = S.kalimat.join(' ').toUpperCase(), kt = S.kata.join('').toUpperCase();
+    const tx = [kal, kt || (S.susun ? '...' : '')].filter(Boolean).join(' ');
+    if (tx) { tampil(tx, S.susun ? 'var(--warn)' : 'var(--ok)', S.susun ? 'Menyusun kata...' : 'Kata selesai'); teks(tx.slice(-28), 8, 36, 28, '#0ff'); }
+    else tampil(stabil ? stabil.toUpperCase() : '\u2014', stabil ? 'var(--ok)' : 'var(--mu)', 'Tunjukkan isyarat huruf');
+    if (stabil) teks(stabil.toUpperCase(), 8, H - 12, 56, '#0f0');
+  }
+  if (mode === 'kata' && S.hasilKata && performance.now() - S.tHasil < 5000) teks(S.hasilKata, 8, H - 34, 36, '#0f0');
+}
+
+let lastT = -1, tsLast = 0, nF = 0, dMs = 0, tFps = 0, DELEGATE = '';
+function loop() {
+  requestAnimationFrame(loop);
+  if (video.readyState < 2 || video.currentTime === lastT) return; lastT = video.currentTime;
+  ctx.save(); ctx.scale(-1, 1); ctx.drawImage(video, -cv.width, 0, cv.width, cv.height); ctx.restore();
+  let ts = performance.now(); if (ts <= tsLast) ts = tsLast + 1; tsLast = ts;
+  const t0 = performance.now();
+  const r = hl.detectForVideo(cv, ts);
+  dMs += performance.now() - t0; nF++;
+  if (ts - tFps >= 2000) { $('fps').textContent = `FPS ${(nF * 1000 / (ts - tFps)).toFixed(1)} | deteksi ${(dMs / nF).toFixed(0)} ms | ${DELEGATE}`; nF = 0; dMs = 0; tFps = ts; }
+  for (const p of r.landmarks) {
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath();
+    for (const [a, b] of CONN) { ctx.moveTo(p[a].x * cv.width, p[a].y * cv.height); ctx.lineTo(p[b].x * cv.width, p[b].y * cv.height); }
+    ctx.stroke(); ctx.fillStyle = '#000';
+    for (const q of p) { ctx.beginPath(); ctx.arc(q.x * cv.width, q.y * cv.height, 4, 0, 7); ctx.fill(); }
+  }
+  step(r);
+}
+
+$('dg').onclick = async () => {
+  $('dg').disabled = true; const baru = DELEGATE === 'GPU' ? 'CPU' : 'GPU';
+  try { const n = await mk(baru); hl.close(); hl = n; DELEGATE = baru; $('dg').textContent = 'Ganti ke ' + (baru === 'GPU' ? 'CPU' : 'GPU'); }
+  catch (e) { $('info').textContent = 'Gagal ganti: ' + e.message; }
+  $('dg').disabled = false;
+};
+$('go').onclick = async () => {
+  $('go').disabled = true; $('info').textContent = 'Memuat model...'; ucap('');
+  try {
+    [MH, MK] = await Promise.all(['model_huruf.json', 'model_kata.json'].map(f => fetch(f).then(r => { if (!r.ok) throw new Error(f + ' tidak ditemukan'); return r.json(); })));
+    fs = await FilesetResolver.forVisionTasks(WASM);
+    mk = d => HandLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: MODEL, delegate: d }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .3, minHandPresenceConfidence: .3, minTrackingConfidence: .3 });
+    try { hl = await mk('CPU'); DELEGATE = 'CPU'; } catch { hl = await mk('GPU'); DELEGATE = 'GPU'; }
+    $('dg').style.display = ''; $('dg').textContent = 'Ganti ke ' + (DELEGATE === 'GPU' ? 'CPU' : 'GPU');
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 } }, audio: false });
+    await video.play(); cv.width = video.videoWidth; cv.height = video.videoHeight;
+    reset(); loop();
+  } catch (e) {
+    $('go').disabled = false;
+    $('info').textContent = 'Gagal: ' + e.message + ' (buka lewat server http/https, bukan klik dua kali file)';
+  }
+};
+reset();
+</script>
+</body></html>

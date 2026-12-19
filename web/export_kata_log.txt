@@ -1,0 +1,3 @@
+Selisih maksimum Keras vs hitungan manual: 1.19e-07
+Prediksi sama: True
+Disimpan ke web/model_kata.json
